@@ -42,8 +42,10 @@ function renderSettlementRows(rows,source){
     if(!d) continue;
     if(!groups[d]) groups[d]={date:d,gross:0,actual:0,tentative:0,rows:[]};
 
-    const face=Number(a.public_face_bn ?? a.offering_amt ?? 0);
-    groups[d].gross+=Number.isFinite(face)?face:0;
+    const amount=a.public_face_bn===undefined?a.offering_amt:a.public_face_bn;
+    const face=amount==null?null:Number(amount);
+    if(face==null || !Number.isFinite(face)) groups[d].unknown=true;
+    else groups[d].gross+=face;
     if(a.status==="actual") groups[d].actual+=face||0;
     else groups[d].tentative+=face||0;
     groups[d].rows.push(a);
@@ -53,14 +55,14 @@ function renderSettlementRows(rows,source){
     <div class="settlement-day">
       <div class="settlement-top">
         <b>${esc(day.date)}</b>
-        <span>Gross public face $${day.gross.toFixed(1)}bn</span>
+        <span>Gross public face ${day.unknown?'TBD':`$${day.gross.toFixed(1)}bn`}</span>
       </div>
       <div class="rows">
         ${day.rows.map(a=>`<div>
           <span class="${a.status==="actual"?"actual":"tentative"}">${a.status==="actual"?"ACTUAL":"TENTATIVE"}</span>
           · ${esc(a.security_type)} ${esc(a.security_term)}
           · auction ${esc(a.auction_date)}
-          · $${Number(a.public_face_bn ?? a.offering_amt ?? 0).toFixed(1)}bn
+          · ${(a.public_face_bn===undefined?a.offering_amt:a.public_face_bn)==null?'TBD':`$${Number(a.public_face_bn===undefined?a.offering_amt:a.public_face_bn).toFixed(1)}bn`}
         </div>`).join("")}
         <div class="muted">Source: ${esc(source)}</div>
       </div>
@@ -72,6 +74,10 @@ async function loadLiquidity(){
   if(!r.ok) throw new Error(`liquidity ${r.status}`);
   const x=await r.json();
   const days=x.days||[];
+  const source=x.source || {};
+  $("liquidityFreshness").textContent=source.latestAuctionDate
+    ? `${source.stale?'⚠ 국채 자료 갱신 지연 · ':''}최신 경매·예정일 ${source.latestAuctionDate} · 수신 ${source.lastReceivedAt || '—'} UTC`
+    : '⚠ 국채 결제 자료 미수집 · 누락 금액은 TBD로 표시합니다.';
 
   if(!days.length){
     $("liquidityRows").innerHTML=`<tr><td colspan="8" class="muted">No data</td></tr>`;
@@ -87,7 +93,7 @@ async function loadLiquidity(){
       ?"TBD":signedBn(d.netPrincipalDrainBn);
     const cash=d.netCashAfterCouponsBn==null
       ?"—":signedBn(d.netCashAfterCouponsBn);
-    const issue=`$${Number(d.issuanceFaceBn||0).toFixed(1)}bn`;
+    const issue=d.issuanceFaceBn==null?'TBD':`$${Number(d.issuanceFaceBn).toFixed(1)}bn`;
 
     const riskSub=d.riskScore==null
       ?"cash-flow pending"
@@ -103,7 +109,7 @@ async function loadLiquidity(){
 
     return `<tr>
       <td><b>${esc(d.date)}</b></td>
-      <td>${issue}<div class="mini">${esc(d.status)}</div></td>
+      <td>${issue}<div class="mini">${d.status==='unavailable'?'공표된 결제 자료 없음':esc(d.status)}</div></td>
       <td>${maturity}<div class="mini">${maturityLabel(d)}</div></td>
       <td>${coupon}<div class="mini">${couponLabel(d)}</div></td>
       <td class="${netClass(d.netPrincipalDrainBn)}">${net}</td>
@@ -127,7 +133,7 @@ async function loadLiquidity(){
   $("liquidityMethod").innerHTML=
     `Net cash: auction settlement cash − publicly-held maturity − modeled coupon payments. `+
     `Positive = liquidity drain.<br><span class="mini">Funding overlay: ${esc(overlay)} · `+
-    `FRN coupon payments are not yet included.</span>`;
+    `FRN coupon payments are not yet included. Missing settlement amounts remain TBD.</span>`;
 }
 
 function signedBn(v){

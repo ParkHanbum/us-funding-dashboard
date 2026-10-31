@@ -2,6 +2,38 @@
 
 Cloudflare Worker + D1 dashboard for funding rates, Treasury settlements and coupon-adjusted liquidity risk.
 
+## Treasury source repair (2026-11-01 KST, local verification complete)
+
+The liquidity heatmap showed no settlements for November 2–6 despite successful scheduled jobs. Production inspection found 383 stored auctions with a latest auction date of **2026-10-22** and latest issue date of **2026-10-30**, while the latest receipt was **2026-11-01 00:44 KST**. The job had run; receipt time did not establish source freshness. The exact first occurrence cannot be reconstructed from overwritten receipt timestamps.
+
+Two source mappings were wrong:
+
+- Current TreasuryDirect records use `competitiveAuctionCloseDate`, `grandTotalParAwarded`, `somaNoncompetitiveParAwarded` and `privateHoldings`. The collector expected older aliases and discarded all TreasuryDirect records lacking `auctionDate`, silently falling back to lagging FiscalData. Both current and legacy aliases now work. The recent-results query uses `days=45`. Primary TreasuryDirect values take precedence over older FiscalData values. Accrued interest uses its stated per-100/per-1000 denominator; missing note accrual is not assumed zero, while bills correctly have no coupon accrual.
+- MSPD Table 3 stores each CUSIP in `security_class2_desc`. The old coupon parser missed every security and published zeros. It now validates that column, uses explicit `interest_pay_date_1`–`4` (including month-end payments rolling to a Fed business day), and records the number of modeled securities. The actual snapshot contains **406 modeled securities** and **108 coupon events** over the 22-day horizon. Empty or unrecognized inventories cannot publish an all-zero schedule.
+
+Source references are the official [TreasuryDirect recent results](https://www.treasurydirect.gov/TA_WS/securities/auctioned?format=json&days=45), [announced securities](https://www.treasurydirect.gov/TA_WS/securities/announced?format=json&days=45), [offering XML for November 3 bills](https://www.treasurydirect.gov/xml/A_20261027_1.xml) and [MSPD API](https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/debt/mspd/mspd_table_3_market). Announcement XML independently confirmed the maturing-date/public-holdings fields.
+
+The Worker now preserves null amounts, requires maturity coverage for every bill/coupon bucket present, and withholds cash totals when accrued interest is unknown. Days without published settlement records show **TBD**, with their source date visible. A genuine reported zero remains zero. Coupon snapshots must identify a positive modeled-security count; an old collector cannot overwrite a verified snapshot with an unverified zero. Completely unverified ingest requests receive HTTP 422, and ingest acceptance counts reflect actual stored rows. Coupon collection failures return a nonzero collector exit status instead of a green job.
+
+The real-source local preview restored ten upcoming securities across three settlement dates:
+
+| Settlement date | Public issuance, $bn | Public maturity, $bn | Modeled coupon, $bn | Net cash after coupon, $bn |
+| --- | ---: | ---: | ---: | ---: |
+| 2026-11-02 | 213.000 | 230.404 | 24.460 | -42.259 |
+| 2026-11-03 | 300.002 | 254.590 | 0.000 | 43.347 |
+| 2026-11-05 | 277.000 announced | 268.991 | 0.000 | Pending actual auction prices |
+
+November 4 and 6 have no published settlement records in this snapshot and are left unavailable, not fabricated as zero issuance. The coupon amounts remain estimates based on September 30 MSPD less October 28 SOMA; FRNs remain excluded from the coupon model.
+
+Validation passed 10 Treasury Python tests, 7 Treasury Worker/SQLite tests, 16 retained CME tests, retained SOX route checks, a Worker build dry run and desktop/mobile browser checks. The prepared recovery SQL was validated against a disposable SQLite database: 268 auction records and 22 coupon dates, with existing rate and CME data preserved. There are no schema, workflow-count, schedule, secret or CME-source changes. Production repair/deployment and local main integration await the user's requested approval; Git push is exclusively the user's responsibility. The corrected collector must reach GitHub's default branch for subsequent scheduled runs.
+
+```bash
+python3 -m unittest discover -s tests -p test_treasury_collector.py -v
+node --test tests/test_treasury_worker.mjs
+# Read-only collection preview; no ingest token required:
+python3 scripts/treasury_collector.py --dry-run --output /tmp/treasury-preview.json
+```
+
 ## EUR/USD basis indicator (deployed 2026-11-01 KST)
 
 The EUR/USD panel adds the CME XEURBI level in bp, its change from five prior CME publication dates, a trailing pressure percentile and the forward-starting IMM reference quarter. A Node collector runs as an additional step in the **existing** hourly Treasury workflow and posts to `/api/xccy/ingest` with the **existing** `TREASURY_INGEST_TOKEN`. There is still one workflow. Its `17 * * * *` schedule, original Treasury step, and the Worker's `0 * * * *` funding schedule are unchanged. The CME step runs even if a preceding step fails, unless the job is cancelled, and has `continue-on-error: true`; a CME failure does not replace the Treasury step's outcome or discard good stored values. No CME requests are added to Worker cron.

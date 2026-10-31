@@ -119,6 +119,7 @@ export default {
 
       const statements = [];
       let skipped = 0;
+      let auctionAccepted = 0;
 
       for (const row of auctions) {
         if (!row?.cusip || !row?.auction_date) {
@@ -142,12 +143,14 @@ export default {
             JSON.stringify(row)
           )
         );
+        auctionAccepted++;
       }
 
       let couponAccepted = 0;
       for (const row of couponSchedule) {
         const value = finiteOrNull(row?.coupon_payments_bn);
-        if (!row?.date || value == null) {
+        const modeled = finiteOrNull(row?.modeled_securities_count);
+        if (!row?.date || value == null || !Number.isInteger(modeled) || modeled <= 0) {
           skipped++;
           continue;
         }
@@ -165,13 +168,14 @@ export default {
         couponAccepted++;
       }
 
-      if (statements.length)
-        await env.DB.batch(statements);
+      if (!statements.length)
+        return json({error:'nothing_verified_to_ingest',skipped},422);
+      await env.DB.batch(statements);
 
       return json({
         ok: true,
-        accepted: auctions.length - skipped + couponAccepted,
-        auctionAccepted: auctions.length,
+        accepted: auctionAccepted + couponAccepted,
+        auctionAccepted,
         couponAccepted,
         skipped,
         source: body.source || "github-actions",
@@ -499,7 +503,11 @@ async function buildSettlementCalendar(db, daysAhead=12) {
     from,
     to,
     note: "Treasury auction data is collected by GitHub Actions and stored in D1. Amounts returned by this endpoint are USD billions.",
-    days: Object.values(groups)
+    source: await treasurySourceStatus(db),
+    days: Object.values(groups).map(g=>({...g,
+      grossFaceBn:g.rows.some(r=>r.public_face_bn==null)?null:g.grossFaceBn,
+      actualFaceBn:g.rows.some(r=>r.status==='actual' && r.public_face_bn==null)?null:g.actualFaceBn,
+      tentativeFaceBn:g.rows.some(r=>r.status!=='actual' && r.public_face_bn==null)?null:g.tentativeFaceBn}))
   };
 }
 
@@ -556,14 +564,18 @@ async function buildLiquidityCalendar(db, businessDays=5) {
     let tentativeIssuanceBn = 0;
     let cashProceedsBn = 0;
     let cashKnown = rows.length > 0;
+    let issuanceKnown = rows.length > 0;
 
     const maturityMap = new Map();
 
     for (const row of rows) {
-      const face = publicIssuanceBn(row) ?? 0;
-      issuanceFaceBn += face;
-      if (row.status === "actual") actualIssuanceBn += face;
-      else tentativeIssuanceBn += face;
+      const face = publicIssuanceBn(row);
+      if (face == null) issuanceKnown = false;
+      else {
+        issuanceFaceBn += face;
+        if (row.status === "actual") actualIssuanceBn += face;
+        else tentativeIssuanceBn += face;
+      }
 
       const raw = parseRaw(row.raw_json);
       const cashPrice = firstFinite(
@@ -576,9 +588,9 @@ async function buildLiquidityCalendar(db, businessDays=5) {
         raw.cash_accrued_interest_per_100,
         raw.adjusted_accrued_interest_per_100,
         raw.accrued_interest_per_100
-      ) ?? 0;
+      ) ?? (String(row.security_type).toLowerCase().includes('bill') ? 0 : null);
 
-      if (row.status === "actual" && cashPrice != null) {
+      if (row.status === "actual" && face != null && cashPrice != null && cashAccrued != null) {
         cashProceedsBn += face * (cashPrice + cashAccrued) / 100;
       } else {
         cashKnown = false;
@@ -605,8 +617,10 @@ async function buildLiquidityCalendar(db, businessDays=5) {
     const publicMaturityBn = [...maturityMap.values()]
       .reduce((a,b) => a+b, 0);
 
-    const hasMaturityEstimate = maturityMap.size > 0;
-    const netPrincipalDrainBn = hasMaturityEstimate
+    const expectedBuckets = new Set(rows.map(r=>maturityBucket(r.security_type)));
+    const coveredBuckets = new Set([...maturityMap.keys()].map(k=>k.split('|').at(-1)));
+    const hasMaturityEstimate = expectedBuckets.size > 0 && [...expectedBuckets].every(k=>coveredBuckets.has(k));
+    const netPrincipalDrainBn = hasMaturityEstimate && issuanceKnown
       ? issuanceFaceBn - publicMaturityBn
       : null;
 
@@ -614,7 +628,8 @@ async function buildLiquidityCalendar(db, businessDays=5) {
       ? cashProceedsBn - publicMaturityBn
       : null;
 
-    const couponPaymentsBn = coupon ? Number(coupon.value) : null;
+    const couponVerified = coupon && Number(coupon.raw.modeled_securities_count) > 0;
+    const couponPaymentsBn = couponVerified ? finiteOrNull(coupon.value) : null;
 
     const netCashAfterCouponsBn =
       netCashBeforeCouponsBn != null && couponPaymentsBn != null
@@ -631,15 +646,16 @@ async function buildLiquidityCalendar(db, businessDays=5) {
 
     return {
       date,
-      issuanceFaceBn: round3(issuanceFaceBn),
-      actualIssuanceBn: round3(actualIssuanceBn),
-      tentativeIssuanceBn: round3(tentativeIssuanceBn),
+      issuanceFaceBn: issuanceKnown ? round3(issuanceFaceBn) : null,
+      actualIssuanceBn: issuanceKnown ? round3(actualIssuanceBn) : null,
+      tentativeIssuanceBn: issuanceKnown ? round3(tentativeIssuanceBn) : null,
       publicMaturityBn: hasMaturityEstimate ? round3(publicMaturityBn) : null,
       couponPaymentsBn: couponPaymentsBn == null ? null : round3(couponPaymentsBn),
       couponBreakdown: coupon?.raw ? {
         notesBondsBn: finiteOrNull(coupon.raw.notes_bonds_bn),
         tipsBn: finiteOrNull(coupon.raw.tips_bn),
         securitiesCount: coupon.raw.securities_count ?? null,
+        modeledSecuritiesCount: coupon.raw.modeled_securities_count ?? null,
         coverage: coupon.raw.coverage ?? null,
         mspdRecordDate: coupon.raw.mspd_record_date ?? null,
         somaAsOf: coupon.raw.soma_as_of ?? null,
@@ -653,13 +669,13 @@ async function buildLiquidityCalendar(db, businessDays=5) {
       netCashAfterCouponsBn:
         netCashAfterCouponsBn == null ? null : round3(netCashAfterCouponsBn),
       status: rows.some(r => r.status !== "actual")
-        ? "tentative" : (rows.length ? "actual" : "none"),
+        ? "tentative" : (rows.length ? "actual" : "unavailable"),
       risk: combinedRisk.level,
       riskScore: combinedRisk.score,
       riskDrivers: combinedRisk.drivers,
       maturitySource: hasMaturityEstimate ? "Treasury announcement" : null,
       cashConfidence: cashKnown ? "auction settlement" : null,
-      couponConfidence: coupon ? "MSPD/SOMA" : null,
+      couponConfidence: couponVerified ? "MSPD/SOMA" : null,
       confidence: hasMaturityEstimate ? "official-maturity" : "maturity-pending",
       rows: rows.map(row => ({
         cusip: row.cusip,
@@ -678,6 +694,7 @@ async function buildLiquidityCalendar(db, businessDays=5) {
     from,
     to,
     fundingContext: funding,
+    source: await treasurySourceStatus(db),
     methodology: {
       issuance: "Public issuance = total accepted minus SOMA when auction results are available; otherwise announced offering amount.",
       maturity: "TreasuryDirect offering-announcement field: estimated publicly held maturing securities by type, deduplicated by settlement date and Bill/Coupon bucket.",
@@ -761,27 +778,30 @@ function publicIssuanceBn(row) {
   const accepted = storedMoneyBn(row.total_accepted);
   const soma = storedMoneyBn(row.soma_accepted);
 
-  if (row.status === "actual" && accepted != null) {
-    const publicAccepted = accepted - (soma ?? 0);
-    if (publicAccepted > 0)
-      return publicAccepted;
+  if (row.status === "actual") {
+    if (accepted == null || soma == null) return null;
+    const publicAccepted = accepted - soma;
+    return publicAccepted >= 0 ? publicAccepted : null;
   }
-  return offering ?? accepted ?? 0;
+  return offering;
 }
 
 function storedMoneyBn(value) {
+  if (value == null || String(value).trim() === '') return null;
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
   return Math.abs(n) > 1_000_000 ? n / 1e9 : n;
 }
 
 function rawMoneyBn(value) {
+  if (value == null || String(value).trim() === '') return null;
   const n = Number(String(value ?? "").replaceAll(",", "").replaceAll("$",""));
   if (!Number.isFinite(n)) return null;
   return Math.abs(n) > 1_000_000 ? n / 1e9 : n;
 }
 
 function usdToBn(value) {
+  if (value == null || String(value).trim() === '') return null;
   const n = Number(String(value ?? "").replaceAll(",", "").replaceAll("$",""));
   return Number.isFinite(n) ? n / 1e9 : null;
 }
@@ -810,6 +830,16 @@ function parseRaw(raw) {
 function maturityBucket(securityType) {
   const s = String(securityType || "").toLowerCase();
   return s.includes("bill") ? "bill" : "coupon";
+}
+
+async function treasurySourceStatus(db) {
+  const row = await db.prepare(`SELECT MAX(auction_date) AS latest_auction_date,
+    MAX(issue_date) AS latest_issue_date,MAX(fetched_at) AS last_received_at FROM auctions`).first();
+  const latest = row?.latest_auction_date || null;
+  const age = latest ? (Date.parse(todayNewYorkISO()) - Date.parse(latest))/86400000 : null;
+  return {latestAuctionDate:latest,latestIssueDate:row?.latest_issue_date || null,
+    lastReceivedAt:row?.last_received_at || null,stale:age == null || age > 7,
+    missingAmountPolicy:'unavailable, never assumed zero'};
 }
 
 function todayNewYorkISO() {

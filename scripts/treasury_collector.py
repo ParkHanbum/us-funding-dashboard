@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import calendar
+import argparse
 import json
+import math
 import os
+import re
 import socket
 import sys
 import time
@@ -10,10 +13,11 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from pathlib import Path
 
 AUCTIONED_URL = (
     "https://www.treasurydirect.gov/TA_WS/securities/"
-    "auctioned?format=json&day=45"
+    "auctioned?format=json&days=45"
 )
 ANNOUNCED_URL = (
     "https://www.treasurydirect.gov/TA_WS/securities/"
@@ -96,7 +100,10 @@ def date_only(value):
     if not s or s.lower() == "null":
         return None
     if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
-        return s[:10]
+        try:
+            return date.fromisoformat(s[:10]).isoformat()
+        except ValueError:
+            return None
     for fmt in ("%m/%d/%Y", "%m/%d/%Y %H:%M:%S"):
         try:
             return datetime.strptime(s, fmt).date().isoformat()
@@ -118,7 +125,8 @@ def number(value):
     if not s or s.lower() in ("null", "none", "n/a"):
         return None
     try:
-        return float(s)
+        result = float(s)
+        return result if math.isfinite(result) else None
     except ValueError:
         return None
 
@@ -137,31 +145,34 @@ def find_value_by_key(row, predicate):
 
 
 def find_exactish(row, *names):
-    wanted = {normalized_key(x) for x in names}
-    for key, value in row.items():
-        if normalized_key(key) in wanted and value not in (None, ""):
-            return value
+    for name in names:
+        wanted = normalized_key(name)
+        for key, value in row.items():
+            if normalized_key(key) == wanted and value is not None and str(value).strip().lower() not in ('','null','none','n/a'):
+                return value
     return None
 
 
 def td_maturity_metadata(row):
-    amount_raw = find_value_by_key(
-        row,
-        lambda k: (
-            "maturing" in k
-            and "held" in k
-            and ("pub" in k or "public" in k)
-            and ("est" in k or "estimated" in k)
-        ),
-    )
+    amount_raw = find_exactish(row, "privateHoldings", "estPubHeldMatByTypeAmt")
+    if amount_raw is None:
+        amount_raw = find_value_by_key(
+            row,
+            lambda k: (
+                "maturing" in k and "held" in k
+                and ("pub" in k or "public" in k)
+                and ("est" in k or "estimated" in k)
+            ),
+        )
     date_raw = find_value_by_key(
         row,
         lambda k: "maturing" in k and "date" in k,
     )
-    soma_raw = find_value_by_key(
-        row,
-        lambda k: "soma" in k and "maturing" in k,
-    )
+    soma_raw = find_exactish(row, "somaHoldings", "somaHoldingsMaturing")
+    if soma_raw is None:
+        soma_raw = find_value_by_key(
+            row, lambda k: "soma" in k and "maturing" in k,
+        )
 
     return {
         "maturing_date": date_only(date_raw),
@@ -172,7 +183,7 @@ def td_maturity_metadata(row):
 
 def td_cash_metadata(row, security_type):
     st = str(security_type or "").lower()
-    tips = "tips" in st or str(find_exactish(row, "tips") or "").lower() in (
+    tips = "tips" in st or str(find_exactish(row, "tips", "inflationProtected") or "").lower() in (
         "yes", "true", "1"
     )
 
@@ -199,7 +210,7 @@ def td_cash_metadata(row, security_type):
     ))
 
     if tips:
-        cash_price = adjusted_price or unadjusted_price
+        cash_price = adjusted_price if adjusted_price is not None else unadjusted_price
         if adjusted_accrued1000 is not None:
             cash_accrued100 = adjusted_accrued1000 / 10.0
         elif accrued100 is not None:
@@ -207,10 +218,10 @@ def td_cash_metadata(row, security_type):
         elif generic_accrued1000 is not None:
             cash_accrued100 = generic_accrued1000 / 10.0
         else:
-            cash_accrued100 = 0.0
+            cash_accrued100 = None
         basis = "tips-adjusted"
     else:
-        cash_price = unadjusted_price or adjusted_price
+        cash_price = unadjusted_price if unadjusted_price is not None else adjusted_price
         if accrued100 is not None:
             cash_accrued100 = accrued100
         elif unadjusted_accrued1000 is not None:
@@ -218,8 +229,23 @@ def td_cash_metadata(row, security_type):
         elif generic_accrued1000 is not None:
             cash_accrued100 = generic_accrued1000 / 10.0
         else:
-            cash_accrued100 = 0.0
+            cash_accrued100 = None
         basis = "nominal"
+
+    price_amount = number(find_exactish(row, "pricePerAmount"))
+    if cash_price is not None and price_amount is not None:
+        cash_price = cash_price * 100 / price_amount if price_amount > 0 else None
+    if cash_accrued100 is None:
+        modern_interest = number(find_exactish(row,
+            *(('adjustedAccruedInterest', 'accruedInterest', 'unadjustedAccruedInterest')
+              if tips else ('accruedInterest', 'unadjustedAccruedInterest'))))
+        denominator = number(find_exactish(row, "accruedInterestPerAmount"))
+        if modern_interest == 0:
+            cash_accrued100 = 0.0
+        elif modern_interest is not None and denominator is not None and denominator > 0:
+            cash_accrued100 = modern_interest * 100 / denominator
+    if "bill" in st:
+        cash_accrued100 = 0.0  # Discount bills have no coupon accrual.
 
     return {
         "cash_price_per_100": cash_price,
@@ -247,12 +273,12 @@ def td_normalize(row, status):
         "cusip": row.get("cusip"),
         "security_type": security_type,
         "security_term": row.get("securityTerm"),
-        "auction_date": date_only(row.get("auctionDate")),
+        "auction_date": date_only(first(row, "auctionDate", "competitiveAuctionCloseDate", "noncompetitiveAuctionCloseDate")),
         "issue_date": date_only(row.get("issueDate")),
         "maturity_date": date_only(row.get("maturityDate")),
         "offering_amt": number(row.get("offeringAmount")),
-        "total_accepted": number(row.get("totalAccepted")),
-        "soma_accepted": number(row.get("somaAccepted")),
+        "total_accepted": number(first(row, "totalAccepted", "grandTotalParAwarded")),
+        "soma_accepted": number(first(row, "somaAccepted", "somaNoncompetitiveParAwarded")),
         "price_per_100": number(
             row.get("unadjustedPrice")
             or row.get("pricePer100")
@@ -283,7 +309,7 @@ def fiscal_normalize(row):
     soma = number(first(row, "soma_accepted", "soma_accepted_amt"))
 
     security_type = first(row, "security_type")
-    tips = "tips" in str(security_type or "").lower()
+    tips = "tips" in str(security_type or "").lower() or str(row.get("inflation_index_security", "")).lower() in ("yes", "true", "1")
 
     unadj_price = number(first(
         row, "unadj_price", "price_per100", "price_per_100", "high_price"
@@ -292,12 +318,12 @@ def fiscal_normalize(row):
 
     # FiscalData data dictionary names have varied by vintage. Canonicalize
     # to per-$100 here; TreasuryDirect values take precedence after merge.
-    accrued100 = number(first(row, "accrued_interest_per_100"))
+    accrued100 = number(first(row, "accrued_interest_per_100", "accrued_int_per100"))
     unadj_ai1000 = number(first(
-        row, "unadj_accrued_int", "unadjusted_accrued_interest_per_1000"
+        row, "unadj_accrued_int", "unadjusted_accrued_interest_per_1000", "unadj_accrued_int_per1000", "accrued_int_per1000"
     ))
     adj_ai1000 = number(first(
-        row, "adj_accrued_int", "adjusted_accrued_interest_per_1000"
+        row, "adj_accrued_int", "adjusted_accrued_interest_per_1000", "adj_accrued_int_per1000"
     ))
 
     cash_price = (adj_price or unadj_price) if tips else (unadj_price or adj_price)
@@ -308,7 +334,7 @@ def fiscal_normalize(row):
     elif unadj_ai1000 is not None:
         cash_ai100 = unadj_ai1000 / 10.0
     else:
-        cash_ai100 = 0.0
+        cash_ai100 = 0.0 if "bill" in str(security_type or "").lower() else None
 
     return {
         "cusip": first(row, "cusip"),
@@ -329,7 +355,7 @@ def fiscal_normalize(row):
         "index_ratio_on_issue_date": number(first(
             row, "index_ratio_on_issue_date", "index_ratio"
         )),
-        "interest_rate_pct": number(first(row, "interest_rate", "interest_rate_pct")),
+        "interest_rate_pct": number(first(row, "interest_rate", "interest_rate_pct", "int_rate")),
         "maturing_date": date_only(first(row, "mat_date", "maturing_date")),
         "est_pub_held_mat_by_type_amt": number(first(
             row, "est_pub_held_mat_by_type_amt"
@@ -350,6 +376,8 @@ def fiscal_normalize(row):
 def merge_rows(primary, extra):
     out = dict(primary)
     prefer_existing = {
+        "security_type", "security_term", "auction_date", "issue_date", "maturity_date",
+        "offering_amt", "total_accepted", "soma_accepted", "price_per_100", "interest_rate_pct", "tips",
         "maturing_date",
         "est_pub_held_mat_by_type_amt",
         "soma_holdings_maturing",
@@ -460,7 +488,23 @@ def fixed_coupon_scheduled_on(d, maturity):
     return months >= 0 and months % 6 == 0
 
 
-def coupon_payment_dates(maturity, start, end):
+def coupon_payment_dates(maturity, start, end, stated_dates=None):
+    stated = [value for value in (stated_dates or []) if value not in (None, "", "null")]
+    if stated:
+        out = set()
+        for value in stated:
+            if not re.fullmatch(r"\d{2}/\d{2}", str(value)):
+                raise RuntimeError("Invalid MSPD interest payment date")
+            month, day = map(int, value.split('/'))
+            for year in range(start.year - 1, end.year + 1):
+                if month == 2 and day == 29 and not calendar.isleap(year):
+                    scheduled = date(year, 2, 28)
+                else:
+                    scheduled = date(year, month, day)
+                paid = next_fed_business_day(scheduled)
+                if scheduled <= maturity and start <= paid <= end:
+                    out.add(paid)
+        return sorted(out)
     # Check a few days before the requested range because a scheduled
     # weekend/holiday payment can roll into the range.
     scan_start = start - timedelta(days=4)
@@ -525,11 +569,12 @@ def first_semantic(row, *needles):
 
 
 def mspd_cusip(row):
-    return str(
-        first(row, "cusip", "cusip_number", "cusip_nbr")
+    value = str(
+        first(row, "cusip", "cusip_number", "cusip_nbr", "security_class2_desc")
         or first_semantic(row, "cusip")
         or ""
     ).strip()
+    return value if re.fullmatch(r"[A-Z0-9]{9}", value) else ""
 
 
 def mspd_class(row):
@@ -560,6 +605,8 @@ def build_coupon_schedule():
     })
     mspd_body = fetch_json(MSPD_BASE + "?" + query)
     mspd_rows = mspd_body.get("data", []) if isinstance(mspd_body, dict) else []
+    if not mspd_rows:
+        raise RuntimeError("MSPD inventory is empty; coupon zero is unverified")
 
     soma_latest_body = fetch_json(NYFED_SOMA_LATEST)
     soma_as_of = parse_latest_soma_date(soma_latest_body)
@@ -568,6 +615,8 @@ def build_coupon_schedule():
 
     soma_body = fetch_json(NYFED_SOMA_BY_DATE.format(date=soma_as_of))
     soma_rows = extract_soma_holdings(soma_body)
+    if not soma_rows:
+        raise RuntimeError("SOMA inventory is empty; public coupon amount is unverified")
 
     soma_by_cusip = {}
     for row in soma_rows:
@@ -615,6 +664,7 @@ def build_coupon_schedule():
     }
 
     used = 0
+    modeled_securities = 0
     skipped_no_cusip = 0
     skipped_no_rate = 0
 
@@ -680,10 +730,11 @@ def build_coupon_schedule():
             / 2.0
             / 1_000_000_000.0
         )
+        modeled_securities += 1
         if coupon_bn <= 0:
             continue
 
-        payment_dates = coupon_payment_dates(maturity, start, end)
+        payment_dates = coupon_payment_dates(maturity, start, end, [row.get(f"interest_pay_date_{i}") for i in range(1,5)])
         for paid in payment_dates:
             key = paid.isoformat()
             if key not in schedule:
@@ -696,9 +747,12 @@ def build_coupon_schedule():
             schedule[key]["securities_count"] += 1
             used += 1
 
+    if not modeled_securities:
+        raise RuntimeError("No MSPD securities could be modeled; refusing an all-zero coupon schedule")
     rows = []
     for d in sorted(schedule):
         item = schedule[d]
+        item["modeled_securities_count"] = modeled_securities
         for field in ("coupon_payments_bn", "notes_bonds_bn", "tips_bn"):
             item[field] = round(item[field], 6)
         rows.append(item)
@@ -710,21 +764,28 @@ def build_coupon_schedule():
         "mspd_rows": len(mspd_rows),
         "soma_rows": len(soma_rows),
         "coupon_events": used,
+        "modeled_securities_count": modeled_securities,
         "skipped_no_cusip": skipped_no_cusip,
         "skipped_no_rate": skipped_no_rate,
     }
 
 
 def main():
-    if not INGEST_URL:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    if not args.dry_run and not INGEST_URL:
         print("TREASURY_INGEST_URL is missing", file=sys.stderr)
         return 2
-    if not INGEST_TOKEN:
+    if not args.dry_run and not INGEST_TOKEN:
         print("TREASURY_INGEST_TOKEN is missing", file=sys.stderr)
         return 2
 
     auctioned = fetch_json(AUCTIONED_URL)
     announced = fetch_json(ANNOUNCED_URL)
+    if not isinstance(auctioned, list) or not isinstance(announced, list):
+        raise RuntimeError("TreasuryDirect response schema is invalid")
 
     dedup = {}
     for item in auctioned if isinstance(auctioned, list) else []:
@@ -747,6 +808,9 @@ def main():
         else:
             dedup[key] = merge_rows(old, row)
 
+    td_valid = len(dedup)
+    if not td_valid:
+        raise RuntimeError("TreasuryDirect returned records but none had a valid CUSIP and auction date")
     fiscal_count = 0
     fiscal_error = None
     try:
@@ -774,6 +838,24 @@ def main():
         coupon_error = str(e)
 
     all_rows = list(dedup.values())
+    today_ny = datetime.now(ZoneInfo("America/New_York")).date()
+    latest_auction = max((r['auction_date'] for r in all_rows), default=None)
+    if not latest_auction or date.fromisoformat(latest_auction) < today_ny - timedelta(days=7):
+        raise RuntimeError(f"Treasury auction snapshot is stale: latest auction {latest_auction}")
+    if date.fromisoformat(latest_auction) > today_ny + timedelta(days=31):
+        raise RuntimeError("Treasury auction date is unexpectedly far in the future")
+    if args.dry_run:
+        payload = {"source":"github-actions-treasury", "collected_at":datetime.now(timezone.utc).isoformat(),
+                   "auctions":all_rows, "coupon_schedule":coupon['rows'] if coupon else [],
+                   "diagnostics":{"td_valid_rows":td_valid,"latest_auction":latest_auction,
+                                  "coupon_error":coupon_error,"fiscal_error":fiscal_error}}
+        if args.output:
+            args.output.write_text(json.dumps(payload, indent=2), encoding='utf-8')
+        print(json.dumps({"dry_run":True,"auction_rows":len(all_rows),"td_valid_rows":td_valid,
+                          "latest_auction":latest_auction,"coupon_error":coupon_error,
+                          "modeled_securities_count":coupon.get('modeled_securities_count') if coupon else None,
+                          "coupon_events":coupon.get('coupon_events') if coupon else None}, indent=2))
+        return 1 if coupon_error else 0
     total_accepted = 0
     total_skipped = 0
     responses = []
@@ -837,7 +919,7 @@ def main():
         "responses": responses,
     }, indent=2))
 
-    return 0
+    return 1 if coupon_error else 0
 
 
 if __name__ == "__main__":
