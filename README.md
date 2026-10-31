@@ -2,7 +2,7 @@
 
 Cloudflare Worker + D1 dashboard for funding rates, Treasury settlements and coupon-adjusted liquidity risk.
 
-## Treasury source repair (2026-11-01 KST, local verification complete)
+## Treasury source repair (deployed 2026-11-01 KST)
 
 The liquidity heatmap showed no settlements for November 2–6 despite successful scheduled jobs. Production inspection found 383 stored auctions with a latest auction date of **2026-10-22** and latest issue date of **2026-10-30**, while the latest receipt was **2026-11-01 00:44 KST**. The job had run; receipt time did not establish source freshness. The exact first occurrence cannot be reconstructed from overwritten receipt timestamps.
 
@@ -25,7 +25,9 @@ The real-source local preview restored ten upcoming securities across three sett
 
 November 4 and 6 have no published settlement records in this snapshot and are left unavailable, not fabricated as zero issuance. The coupon amounts remain estimates based on September 30 MSPD less October 28 SOMA; FRNs remain excluded from the coupon model.
 
-Validation passed 10 Treasury Python tests, 7 Treasury Worker/SQLite tests, 16 retained CME tests, retained SOX route checks, a Worker build dry run and desktop/mobile browser checks. The prepared recovery SQL was validated against a disposable SQLite database: 268 auction records and 22 coupon dates, with existing rate and CME data preserved. There are no schema, workflow-count, schedule, secret or CME-source changes. Production repair/deployment and local main integration await the user's requested approval; Git push is exclusively the user's responsibility. The corrected collector must reach GitHub's default branch for subsequent scheduled runs.
+Validation passed 10 Treasury Python tests, 7 Treasury Worker/SQLite tests, 16 retained CME tests, retained SOX route checks, a Worker build dry run and desktop/mobile browser checks. The user then approved production recovery, deployment and local main integration. The protection against unverified coupon overwrites was deployed first as Worker version `af7920c2-443a-43df-bc0e-37ea9fb6a2d7`. The verified 268 auction records and 22 coupon dates were applied to the existing production DB in 20-record SQL batches (15 statements total), with a recovery bookmark recorded beforehand. Production now contains 401 auction records, including ten upcoming securities; its latest auction/announced date is November 3 and latest settlement date is November 5.
+
+Production API and desktop/mobile checks confirmed the table above, source freshness, three upcoming settlement days, and unavailable issuance remaining null on November 4 and 6. Existing table definitions were compared unchanged; 13 funding metric keys, all 60 CME observations, both existing secret names, workflow count, schedules, Worker URL and D1 binding were preserved. The fix was fast-forwarded to local main. Git push remains exclusively the user's responsibility: the corrected Python collector must reach GitHub's default branch for subsequent scheduled runs. Until then, the old collector's unverified coupon payload is rejected rather than replacing the repaired snapshot with zeros.
 
 ```bash
 python3 -m unittest discover -s tests -p test_treasury_collector.py -v
