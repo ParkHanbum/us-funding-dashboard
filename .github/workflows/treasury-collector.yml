@@ -32,3 +32,11 @@ jobs:
           TREASURY_INGEST_URL: https://us-funding-dashboard.nb2sy.workers.dev/api/treasury-ingest
           TREASURY_INGEST_TOKEN: ${{ secrets.TREASURY_INGEST_TOKEN }}
         run: python scripts/treasury_collector.py
+
+      - name: Collect CME EUR/USD basis and ingest into Cloudflare D1
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CME_INGEST_URL: https://us-funding-dashboard.nb2sy.workers.dev/api/xccy/ingest
+          TREASURY_INGEST_TOKEN: ${{ secrets.TREASURY_INGEST_TOKEN }}
+        run: node scripts/cme_daily.mjs

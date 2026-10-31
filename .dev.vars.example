@@ -1,0 +1,9 @@
+# Optional CME OAuth API ID entitled for the Cross Currency API.
+# Set only in an ignored .dev.vars for local use. Never commit real credentials.
+# Node collector usage: node --env-file=.dev.vars scripts/cme_daily.mjs
+# These optional credentials belong to the Node collector, not Worker cron.
+CME_API_ID=""
+CME_API_PASSWORD=""
+# Also set the existing ingest token and endpoint for the intended LOCAL test server.
+CME_INGEST_URL="http://127.0.0.1:8788/api/xccy/ingest"
+TREASURY_INGEST_TOKEN=""

@@ -2,7 +2,70 @@
 
 Cloudflare Worker + D1 dashboard for funding rates, Treasury settlements and coupon-adjusted liquidity risk.
 
-The entire SOX correlation section was removed at the user's request on 2026-10-13, including its daily, original and overfit tabs. SOX automatic collection was then stopped by removing its step from the existing workflow. The dashboard loads only the funding panels. Funding collection continues with the original Treasury step and Worker hourly cron; research history, D1 binding and ingest secret remain in place.
+## EUR/USD basis indicator (local implementation, 2026-11-01)
+
+The EUR/USD panel adds the CME XEURBI level in bp, its change from five prior CME publication dates, a trailing pressure percentile and the forward-starting IMM reference quarter. A Node collector runs as an additional step in the **existing** hourly Treasury workflow and posts to `/api/xccy/ingest` with the **existing** `TREASURY_INGEST_TOKEN`. There is still one workflow. Its `17 * * * *` schedule, original Treasury step, and the Worker's `0 * * * *` funding schedule are unchanged. The CME step runs even if a preceding step fails, unless the job is cancelled, and has `continue-on-error: true`; a CME failure does not replace the Treasury step's outcome or discard good stored values. No CME requests are added to Worker cron.
+
+The default source is CME's [public historical CSV](https://www.cmegroup.com/reports/cme-xccy-basis-historical-data.csv), linked from the [official XEURBI page](https://www.cmegroup.com/market-data/cme-group-benchmark-administration/eur-usd-cross-currency-basis-index.html). The actual Node download was validated with the implemented parser: 60 observations from 2026-08-07 through 2026-10-30, HTTP 200. **Direct Worker requests returned HTTP 403**, which is why collection runs outside the Worker. Python/curl requests also varied. No third-party proxy, browser login or API credential is required for the default Node path. Access from a hosted GitHub runner still needs its first post-rollout check; no workflow was published or triggered remotely during this local implementation. Failures are posted as a separate source status and preserve the previous snapshot.
+
+The official [Cross Currency API](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457320601/CME+Cross+Currency+API) is an optional preferred source when an entitled `CME_API_ID` and `CME_API_PASSWORD` are available in the **collector's** environment; the Worker does not need those credentials. OAuth uses `https://auth.cmegroup.com/as/token.oauth2`; history uses `https://markets.api.cmegroup.com/xccy/v1/history?productCodes=XEURBI`. All pages and official IMM metadata are validated before committing the snapshot. If authentication or API access fails, the collector tries the public CSV. Existing exact API maturity dates survive a CSV fallback. The unauthenticated API returned HTTP 401 during the source check. The user does not currently hold API credentials; none were created or changed.
+
+Calculation details:
+
+- Level: the official EUR-leg quote, without a sign flip. A more negative quote indicates relatively greater synthetic USD funding pressure.
+- Five-day change: current quote minus the quote five earlier **source publication dates**, using six records. Explicit nulls are retained. This is not five calendar days or a spot/interest-rate approximation. A null or an unresolved/different reference period anywhere in that window suppresses the comparison.
+- Pressure percentile: midrank of `-basis_bp` against up to 252 **previous** valid observations, excluding the current publication. At least 20 historical values are required. The panel shows the actual sample count and date range; a 59-point history is not presented as a full year. Ties receive half weight. The result is neither seasonally adjusted nor a crisis probability.
+- Maturity: the API provides exact `immStartDt`/`immEndDt`. The CSV has only date, ticker and level. For CSV records, dates are explicitly labeled **methodology-derived**: the next quarterly third-Wednesday IMM to the following one. The seven calendar days preceding IMM are conservatively left unresolved, because the CSV omits contract metadata and the holiday calendar needed for CME's two-business-day roll. No weekday-only holiday approximation is used. Unresolved intervals break the chart and block five-day comparisons. This is a forward-starting quarter, not spot-starting three months.
+- Year-end is determined from the actual/derived interval crossing December 31; it is not guessed from the observation month. The panel warns that changing IMM horizons and year-end composition affect historical comparisons. Equal index levels do not prove that underlying markers were refreshed: CME may republish a prior value.
+- Missing values remain null. Failed or regressed source snapshots do not overwrite good data. SQLite writes and success status commit together. Collection time and source publication date are separate.
+
+Source methodology: [CME XEURBI Methodology, v1.2](https://www.cmegroup.com/market-data/files/cme-eur-usd-cross-currency-basis-index-methodology.pdf), sections 3.2, 5.2 and 6.1. The API's official sample uses ISO dates, although its field table describes the IMM dates as numbers; both ISO and YYYYMMDD numeric dates are supported.
+
+Read-only source check:
+
+```bash
+node scripts/cme_probe.mjs
+# Optional only when credentials are already set in the environment:
+node scripts/cme_probe.mjs --authenticated
+```
+
+Local setup and checks (Node 22.13+ for the SQLite tests):
+
+```bash
+npm ci
+npx wrangler d1 execute funding-dashboard-db --local --file=./schema.sql
+npx wrangler d1 execute funding-dashboard-db --local --file=./migrations/0034_xccy.sql
+node --test tests/test_xccy.mjs
+node tests/test_sox_worker.mjs
+npx wrangler deploy --dry-run
+npx wrangler dev --local --ip 127.0.0.1 --port 8788 --var TREASURY_INGEST_TOKEN:local-cme-test-only
+```
+
+From a second terminal, run the same collector that the workflow uses, with a **local test-only token**:
+
+```bash
+CME_INGEST_URL=http://127.0.0.1:8788/api/xccy/ingest \
+TREASURY_INGEST_TOKEN=local-cme-test-only node scripts/cme_daily.mjs
+```
+
+This complete path (actual CME CSV → Node collector → authenticated local Worker → local D1) was verified to store 60 observations and return `READY`. Open `http://127.0.0.1:8788/#eurusd-basis`; the panel reads `/api/xccy/eurusd` and refreshes every five minutes independently of the funding panels. Before the first successful collection it displays a pending state, not fabricated values. An unapplied migration is also reported without breaking existing routes. Source failures and ingest failures return a nonzero collector exit status without logging secret values or upstream diagnostic bodies.
+
+Browser checks:
+
+```bash
+node tests/test_dashboard_browser.mjs http://127.0.0.1:8788
+node tests/test_xccy_browser.mjs http://127.0.0.1:8788
+```
+
+Use the existing `PLAYWRIGHT_MODULE`, optional `PLAYWRIGHT_EXECUTABLE_PATH` and `DASHBOARD_SCREENSHOT_DIR` variables if Playwright is installed outside this checkout. The XCCY browser test reads the actual local report, then uses browser-only fixtures to check empty data, contract rolls and failed access; those fixtures never enter D1.
+
+Actual source calculation check: 2026-10-30 level **-4.81 bp**; five-publication change from 2026-10-23 **+0.62 bp**; pressure percentile **94.9**, based on the preceding **59** observations (2026-08-07–2026-10-29). CSV-derived reference dates are **2026-12-16–2027-03-17**, 91 days, including year-end. These calculations were independently cross-checked using decimal arithmetic on the downloaded CSV.
+
+Only a disposable local D1 was migrated/populated for verification. Production migration, deployment and main changes remain pending user approval. No Git push is performed; publishing local commits is exclusively the user's responsibility. Existing `wrangler.jsonc`, Worker URL, D1 ID, workflow count, schedules and secrets remain unchanged.
+
+Approved rollout order: apply additive `0034_xccy.sql` to the existing D1, deploy the verified Worker/assets with the new ingest route, then let the user publish the workflow change. Check the first hosted collector run and its publication date; Node collection from this workstation is verified, but hosted-runner egress has not yet been exercised. Local verification passed 16 calculation/source/storage/ingest tests, the retained Worker route tests, both desktop/mobile browser suites and the Worker build dry run.
+
+The entire SOX correlation section was removed at the user's request on 2026-10-13, including its daily, original and overfit tabs. SOX automatic collection was then stopped by removing its step from the existing workflow. The dashboard retains the funding panels and adds the independent EUR/USD basis panel above. Funding collection continues with the original Treasury step and Worker hourly cron; research history, D1 binding and ingest secret remain in place.
 
 ## Retained SOX data and research
 
@@ -32,7 +95,7 @@ U4_t = |d_t + d_(t−1) + d_(t−2) + d_(t−3)|
 session-5 rebound = 100 × [P_(t+5) / min(P_t,…,P_(t+4)) − 1]
 ```
 
-The existing `Treasury collector` workflow now runs only its original Treasury collection step after checkout and Python setup. Its `17 * * * *` cron, manual trigger and existing environment remain unchanged. The Worker continues its `0 * * * *` funding-metric updates. Neither automatic path invokes `scripts/sox_daily.py`; no Worker redeployment or DB migration is needed to stop the SOX step.
+The existing `Treasury collector` workflow preserves its original Treasury collection step after checkout and Python setup, and adds the independent CME step described above. Its `17 * * * *` cron, manual trigger and original Treasury environment remain unchanged. The Worker continues its `0 * * * *` funding-metric updates. Neither automatic path invokes `scripts/sox_daily.py`; stopping the SOX step itself requires no Worker redeployment or DB migration.
 
 The retained SOX script has its own daily gate and source-publication retry handling for explicit research runs. It is no longer called by scheduled or manually dispatched Treasury workflows.
 
@@ -79,7 +142,7 @@ After the user clarified that the intended scope was every valid date since 2026
 
 ## Production rollout
 
-Production migration, deployment and main changes require the user's approval. For the initial installation, apply `migrations/0033_sox.sql` to the existing D1 before deploying; the migration creates three SOX tables and does not replace the existing schema or database. Chart removal requires no migration or data deletion. Deploy the verified Worker, check the live results, then publish the repository changes to main.
+Production migration, deployment and main changes require the user's approval. For the original SOX installation, `migrations/0033_sox.sql` creates three retained SOX tables without replacing the existing schema or database. Chart removal requires no migration or data deletion. The new EUR/USD feature instead needs the additive `0034_xccy.sql` migration, followed by Worker deployment and live checks. Publishing repository changes remains exclusively the user's responsibility; the agent must never push.
 
 Keep the current `wrangler.jsonc`, D1 ID, Worker URL, cron schedules and `TREASURY_INGEST_TOKEN`. Keep the general SOX public-use flag disabled until permission for that scope is confirmed. Personal research confirmation remains recorded, but collection is controlled separately: the workflow currently collects Treasury inputs only.
 
