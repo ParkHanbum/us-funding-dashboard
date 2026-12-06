@@ -12,6 +12,8 @@ Historical retrieval uses the official [TreasuryDirect security search](https://
 
 The existing hourly Treasury collector refreshes the last 45 days through that historical search, retains all earlier auctions, and preserves CMB metadata. It uses the same authenticated ingest route and secret. A completeness receipt is sent only after every auction batch succeeds; the Worker checks the manifest against saved rows before recording the covered interval in the existing `collection_runs` table. Repeated receipts are idempotent. A historical-source failure does not prevent the existing auction/coupon writes; it prevents a new completeness claim and makes the job report the history error. Workflow count, schedules, D1 schema/binding, CME collection and SOX settings are unchanged.
 
+The receiving Worker also preserves an already verified CMB flag when an older collector omits that field, so a scheduled run before the user pushes cannot erase the chart's tenor classification. Explicit new classifications still replace old values.
+
 Preview a 52-week backfill without writing to any database:
 
 ```sh

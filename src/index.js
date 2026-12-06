@@ -136,6 +136,16 @@ export default {
           continue;
         }
 
+        const savedRow = { ...row };
+        if (String(row.security_type).toLowerCase() === 'bill' && row.cash_management_bill == null) {
+          // Older collectors omit this field. Preserve the verified classification
+          // until the updated collector is present on the user's GitHub branch.
+          const previous = await env.DB.prepare('SELECT raw_json FROM auctions WHERE cusip=? AND auction_date=?')
+            .bind(row.cusip,row.auction_date).first();
+          const flag = parseRaw(previous?.raw_json)?.cash_management_bill;
+          if (typeof flag === 'boolean') savedRow.cash_management_bill = flag;
+        }
+
         statements.push(
           env.DB.prepare(auctionSql).bind(
             row.cusip,
@@ -149,7 +159,7 @@ export default {
             usdToBn(row.soma_accepted),
             finiteOrNull(row.price_per_100),
             row.status === "actual" ? "actual" : "tentative",
-            JSON.stringify(row)
+            JSON.stringify(savedRow)
           )
         );
         auctionAccepted++;

@@ -115,3 +115,18 @@ test('an extra stored auction blocks false completeness, and invalid future mani
   assert.equal((await post({bill_history:{...manifest([a]),through:'2099-01-01'}})).status,422);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM collection_runs').get().n,0);sql.close();
 });
+
+test('legacy collector updates preserve verified CMB flags until the user pushes the new collector',async()=>{
+  for(const flag of [false,true]){
+    const {sql,post,get}=setup(), a=offered({cash_management_bill:flag});
+    await post({auctions:[a]});assert.equal((await post({bill_history:manifest([a])})).status,200);
+    const legacy={...a};delete legacy.cash_management_bill;
+    await post({auctions:[legacy]});
+    assert.equal(JSON.parse(sql.prepare('SELECT raw_json FROM auctions').get().raw_json).cash_management_bill,flag);
+    const week=(await (await get()).json()).weeks.find(w=>w.week_start==='2026-11-23');
+    assert.equal(week.status,'complete');assert.equal(week.series.find(s=>s.key===(flag?'CMB':'4W')).amount_bn,100);
+    await post({auctions:[{...a,cash_management_bill:!flag}]});
+    assert.equal(JSON.parse(sql.prepare('SELECT raw_json FROM auctions').get().raw_json).cash_management_bill,!flag);
+    sql.close();
+  }
+});
