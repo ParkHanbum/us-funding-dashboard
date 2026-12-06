@@ -1,0 +1,88 @@
+{
+  "status": "production_verified_local_main_merged",
+  "verified_at_utc": "2026-12-06T16:08:12.887Z",
+  "worker_url": "https://us-funding-dashboard.nb2sy.workers.dev",
+  "worker_version": "11d07978-ba30-4238-9ef6-37a8b205bcc1",
+  "previous_worker_version": "d23a6a98-5c5d-4662-8472-41e366cc813e",
+  "code_commit": "694fc8d854d3661dc82bc8cafb5e1b5319eddbe7",
+  "approved_scope": "production DB backfill, Worker deployment, local main integration; user performs Git push",
+  "backfill": {
+    "from": "2025-12-08",
+    "through": "2026-12-06",
+    "historical_records": 328,
+    "upcoming_records": 3,
+    "added_keys": 73,
+    "sql_statements": 18,
+    "success": true
+  },
+  "database": {
+    "passed": true,
+    "auctions": 518,
+    "added": 73,
+    "verified_historical_auctions": 328,
+    "notes_bonds_preserved": 184,
+    "funding_metric_keys_preserved": 15,
+    "cme_rows_preserved": 84,
+    "schema_preserved": true
+  },
+  "weekly_summary": {
+    "latest_complete_week": "2026-11-30",
+    "latest_complete_bn": 537,
+    "previous_week_change_bn": -64,
+    "period_total_bn": 27244,
+    "known_period_bn": 27244,
+    "complete_weeks": 52,
+    "requested_weeks": 52
+  },
+  "upcoming_announced_bn": 267,
+  "checks": {
+    "unit_tests_passed": 62,
+    "build": "passed",
+    "production_chart": "passed",
+    "existing_dashboard": "passed",
+    "desktop": true,
+    "mobile_width": 390,
+    "periods": [
+      13,
+      26,
+      52
+    ],
+    "page_errors": 0
+  },
+  "assets": [
+    {
+      "name": "index.html",
+      "sha256": "9b7f30b7d1abeb48b73b7501205d0b185de3f9a6cfaeefce4c080ca660981f43"
+    },
+    {
+      "name": "app.js",
+      "sha256": "2a7f5a4f65d0a9853edffb04284b2952eaaa7eb5cfa32bf8a5734c8f45ef08ab"
+    },
+    {
+      "name": "styles.css",
+      "sha256": "c3503ca13c5f0c230e0b2888c9ff948a8f3f3e61f182047cb7f5e7bc5907370d"
+    },
+    {
+      "name": "xccy.js",
+      "sha256": "e734b6395442c869c171d457357ab4728962f1fa25dee1b6847a9715b9a1b177"
+    },
+    {
+      "name": "bills.js",
+      "sha256": "5ce362e846656c6d6316df8d58978f7cc120b932f01b484b4f4b6fd3f9c75340"
+    },
+    {
+      "name": "bills.css",
+      "sha256": "ba79fc2f5f7d1a2c623928fcd7986c0ab8aa475f24a4144a6b4a1ced71a67b45"
+    }
+  ],
+  "workflow_count": 1,
+  "github_schedule": "17 * * * *",
+  "worker_schedule": "0 * * * *",
+  "d1_schema_changed": false,
+  "secret_names_preserved": true,
+  "secret_values_read": false,
+  "sox_collection_enabled": false,
+  "main_merged": true,
+  "git_pushed": false,
+  "automatic_collector_code": "awaiting_user_push"
+}

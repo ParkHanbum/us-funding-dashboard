@@ -2,7 +2,7 @@
 
 Cloudflare Worker + D1 dashboard for funding rates, Treasury settlements and coupon-adjusted liquidity risk.
 
-## Weekly Treasury bill auction history (local implementation; production approval pending)
+## Weekly Treasury bill auction history (deployed 2026-12-07 KST)
 
 The weekly stacked chart groups **announced offering face amounts by auction date**, Monday–Sunday, in USD billions. It separates 4-, 6-, 8-, 13-, 17-, 26- and 52-week bills and Cash Management Bills. The current auction's tenor is used, so a 4-week reopening of an originally 17-week bill remains in the 4-week series. A CMB stays in its own series even when it has a standard tenor. The chart supports 13/26/52 weeks, keyboard/touch selection and mobile horizontal scrolling. Solid bars identify auctions with published results; dashed segments identify announced auctions with results still pending. Unannounced amounts are not projected. Offering amounts are not accepted totals, net issuance, outstanding debt or settlement cash; SOMA add-ons are not added.
 
@@ -22,7 +22,9 @@ python3 scripts/treasury_bill_history.py --output /private/tmp/treasury-bills-pr
 
 Explicit `--start YYYY-MM-DD --end YYYY-MM-DD` dates are supported, up to 400 days. To ingest an approved backfill, configure `TREASURY_INGEST_URL` and `TREASURY_INGEST_TOKEN` in the execution environment and add `--ingest`. The default is preview-only; the script does not read or print secret values. Deploy the receiving Worker before enabling the updated GitHub collector. The user performs Git pushes.
 
-The initial read-only production comparison found **255 stored auctions versus 328 source auctions** for **2025-12-08–2026-12-06**, with **73 missing keys and no unexpected stored keys**. Applying the source to a local copy preserved funding metrics and the CME observation. The latest complete week, **2026-11-30–12-06**, totals **$537bn**, compared with **$601bn** the preceding week. The 52-week offering total is **$27,244bn**; this is gross recurring auction volume. Three currently announced upcoming bills total **$267bn**, shown separately as incomplete future coverage. These figures describe the local validation, not an applied production backfill.
+The initial read-only production comparison found **255 stored auctions versus 328 source auctions** for **2025-12-08–2026-12-06**, with **73 missing keys and no unexpected stored keys**. Applying the source to a local copy preserved funding metrics and the CME observation. The latest complete week, **2026-11-30–12-06**, totals **$537bn**, compared with **$601bn** the preceding week. The 52-week offering total is **$27,244bn**; this is gross recurring auction volume. Three currently announced upcoming bills total **$267bn**, shown separately as incomplete future coverage.
+
+After explicit user approval, the production backfill applied 328 historical and three upcoming auction records in 18 statements, adding 73 keys and bringing the stored auction count to 518. The 184 existing note/bond records, 15 latest metric keys, 84 CME observations and D1 schema were verified unchanged. The chart was deployed on 2026-12-07 KST as Worker version `11d07978-ba30-4238-9ef6-37a8b205bcc1`. All six deployed asset hashes matched the checkout. Production API checks confirmed all 52 historical weeks and the totals above; desktop/mobile, period selection and existing dashboard regression checks passed without page errors. The 62 unit tests and build passed. The changes were fast-forwarded into local main. Workflow count, Worker and GitHub schedules, D1 binding, existing secret names and SOX disablement remain unchanged. The updated collector will be used by the existing hourly GitHub job after the user's Git push; no push was executed. See [production verification](research/bill-auctions/2026-12-07-production.json).
 
 Verification commands:
 
