@@ -2,6 +2,38 @@
 
 Cloudflare Worker + D1 dashboard for funding rates, Treasury settlements and coupon-adjusted liquidity risk.
 
+## Weekly Treasury bill auction history (local implementation; production approval pending)
+
+The weekly stacked chart groups **announced offering face amounts by auction date**, Monday–Sunday, in USD billions. It separates 4-, 6-, 8-, 13-, 17-, 26- and 52-week bills and Cash Management Bills. The current auction's tenor is used, so a 4-week reopening of an originally 17-week bill remains in the 4-week series. A CMB stays in its own series even when it has a standard tenor. The chart supports 13/26/52 weeks, keyboard/touch selection and mobile horizontal scrolling. Solid bars identify auctions with published results; dashed segments identify announced auctions with results still pending. Unannounced amounts are not projected. Offering amounts are not accepted totals, net issuance, outstanding debt or settlement cash; SOMA add-ons are not added.
+
+`GET /api/treasury-bills?weeks=26` reads the existing `auctions` table. A week is marked complete only after the full historical date interval has been fetched and its keys, amounts and CMB flags have been checked against saved rows. Missing amounts, missing weeks and unverified CMB flags remain explicit; no missing value is filled with zero. The period total and week-over-week change require the relevant weeks to be complete; otherwise the known subtotal is labeled as a lower bound. A zero is allowed only when actually reported or supported by a verified empty historical interval.
+
+Historical retrieval uses the official [TreasuryDirect security search](https://www.treasurydirect.gov/TA_WS/securities/search?format=json&type=Bill&dateFieldName=competitiveAuctionCloseDate&startDate=05%2F01%2F2026&endDate=05%2F31%2F2026&pagesize=100&pagenum=0). It splits the request into calendar months and checks pagination, date/type filters, identifiers, amounts and CMB flags. The `competitiveAuctionCloseDate` filter is necessary: the legacy `auctionDate` search returned an error in verification. The recent `auctioned?days=365` response contained only 90 bill records; the date-bounded ledger recovered 328 auctions over 52 weeks, including distinct reopenings and three CMBs. The official [bill description](https://www.treasurydirect.gov/marketable-securities/treasury-bills/) documents the regular tenors and irregular CMBs.
+
+The existing hourly Treasury collector refreshes the last 45 days through that historical search, retains all earlier auctions, and preserves CMB metadata. It uses the same authenticated ingest route and secret. A completeness receipt is sent only after every auction batch succeeds; the Worker checks the manifest against saved rows before recording the covered interval in the existing `collection_runs` table. Repeated receipts are idempotent. A historical-source failure does not prevent the existing auction/coupon writes; it prevents a new completeness claim and makes the job report the history error. Workflow count, schedules, D1 schema/binding, CME collection and SOX settings are unchanged.
+
+Preview a 52-week backfill without writing to any database:
+
+```sh
+python3 scripts/treasury_bill_history.py --output /private/tmp/treasury-bills-preview.json
+```
+
+Explicit `--start YYYY-MM-DD --end YYYY-MM-DD` dates are supported, up to 400 days. To ingest an approved backfill, configure `TREASURY_INGEST_URL` and `TREASURY_INGEST_TOKEN` in the execution environment and add `--ingest`. The default is preview-only; the script does not read or print secret values. Deploy the receiving Worker before enabling the updated GitHub collector. The user performs Git pushes.
+
+The initial read-only production comparison found **255 stored auctions versus 328 source auctions** for **2025-12-08–2026-12-06**, with **73 missing keys and no unexpected stored keys**. Applying the source to a local copy preserved funding metrics and the CME observation. The latest complete week, **2026-11-30–12-06**, totals **$537bn**, compared with **$601bn** the preceding week. The 52-week offering total is **$27,244bn**; this is gross recurring auction volume. Three currently announced upcoming bills total **$267bn**, shown separately as incomplete future coverage. These figures describe the local validation, not an applied production backfill.
+
+Verification commands:
+
+```sh
+node --test tests/test_bills.mjs tests/test_treasury_worker.mjs tests/test_xccy.mjs
+python3 -m unittest discover -s tests -p test_bill_history.py -v
+python3 -m unittest discover -s tests -p test_treasury_collector.py -v
+node tests/test_bills_browser.mjs http://127.0.0.1:8788
+node tests/test_dashboard_browser.mjs http://127.0.0.1:8788
+```
+
+Browser tests use the existing Playwright setup (`PLAYWRIGHT_MODULE`, `PLAYWRIGHT_EXECUTABLE_PATH`, optional `DASHBOARD_SCREENSHOT_DIR`). The dedicated bill test is local-only because it intercepts synthetic missing/zero/error states inside the browser. It never writes fixtures to D1.
+
 ## Treasury source repair (deployed 2026-11-01 KST)
 
 The liquidity heatmap showed no settlements for November 2–6 despite successful scheduled jobs. Production inspection found 383 stored auctions with a latest auction date of **2026-10-22** and latest issue date of **2026-10-30**, while the latest receipt was **2026-11-01 00:44 KST**. The job had run; receipt time did not establish source freshness. The exact first occurrence cannot be reconstructed from overwritten receipt timestamps.

@@ -1,0 +1,62 @@
+{
+  "status": "local_verified_production_approval_pending",
+  "source": "https://www.treasurydirect.gov/TA_WS/securities/search",
+  "from": "2025-12-08",
+  "through": "2026-12-06",
+  "source_auctions": 328,
+  "cash_management_auctions": 3,
+  "prior_keys": 255,
+  "additional_keys": 73,
+  "unexpected_keys": [],
+  "weekly_summary": {
+    "latest_complete_week": "2026-11-30",
+    "latest_complete_bn": 537,
+    "previous_week_change_bn": -64,
+    "period_total_bn": 27244,
+    "known_period_bn": 27244,
+    "complete_weeks": 52,
+    "requested_weeks": 52
+  },
+  "upcoming_announced_bn": 267,
+  "upcoming_auctions": 3,
+  "funding_metrics_preserved": true,
+  "cme_observation_preserved": true,
+  "notes_bonds_preserved": 184,
+  "independent_sql_verified_weeks": 52,
+  "unit_tests_passed": 61,
+  "browser": {
+    "result": "passed",
+    "actual_source": true,
+    "actual_latest_week": "2026-11-30",
+    "desktop": true,
+    "mobile_width": 390,
+    "range_buttons": [
+      13,
+      26,
+      52
+    ],
+    "keyboard": true,
+    "planned": true,
+    "missing": true,
+    "genuine_zero": true,
+    "error_state": true,
+    "page_errors": 0
+  },
+  "browser_regressions": {
+    "existing_dashboard": "passed",
+    "existing_cme": "passed"
+  },
+  "daily_45_day_fetch": {
+    "rows": 42,
+    "elapsed_seconds": 7.52
+  },
+  "build_dry_run": "passed",
+  "d1_schema_changed": false,
+  "workflow_changed": false,
+  "cron_changed": false,
+  "secrets_changed": false,
+  "production_writes": 0,
+  "production_deployed": false,
+  "main_merged": false,
+  "git_pushed": false
+}

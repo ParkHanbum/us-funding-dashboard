@@ -45,6 +45,7 @@ POST_CHUNK_SIZE = 20
 POST_TIMEOUT = 90
 POST_RETRIES = 3
 COUPON_HORIZON_DAYS = 21
+BILL_SEARCH_URL = "https://www.treasurydirect.gov/TA_WS/securities/search"
 
 
 def fetch_json(url):
@@ -133,6 +134,15 @@ def number(value):
 
 def normalized_key(key):
     return "".join(ch for ch in str(key).lower() if ch.isalnum())
+
+
+def yes_no(value):
+    text = str(value).strip().lower()
+    if text in ("yes", "true", "1"):
+        return True
+    if text in ("no", "false", "0"):
+        return False
+    return None
 
 
 def find_value_by_key(row, predicate):
@@ -273,6 +283,8 @@ def td_normalize(row, status):
         "cusip": row.get("cusip"),
         "security_type": security_type,
         "security_term": row.get("securityTerm"),
+        "cash_management_bill": yes_no(row.get("cashManagementBill")),
+        "announcement_date": date_only(row.get("announcementDate")),
         "auction_date": date_only(first(row, "auctionDate", "competitiveAuctionCloseDate", "noncompetitiveAuctionCloseDate")),
         "issue_date": date_only(row.get("issueDate")),
         "maturity_date": date_only(row.get("maturityDate")),
@@ -291,6 +303,9 @@ def td_normalize(row, status):
 
     if maturity["est_pub_held_mat_by_type_amt"] is not None:
         result["maturity_source"] = "treasurydirect-announcement"
+
+    if result["total_accepted"] is not None and result["total_accepted"] > 0:
+        result["status"] = "actual"
 
     return result
 
@@ -340,6 +355,8 @@ def fiscal_normalize(row):
         "cusip": first(row, "cusip"),
         "security_type": security_type,
         "security_term": first(row, "security_term"),
+        "cash_management_bill": yes_no(first(row, "cash_management_bill_cmb", "cash_management_bill")),
+        "announcement_date": date_only(first(row, "announcemt_date", "announcement_date")),
         "auction_date": date_only(first(row, "auction_date", "record_date")),
         "issue_date": date_only(first(row, "issue_date")),
         "maturity_date": date_only(first(row, "maturity_date")),
@@ -377,6 +394,7 @@ def merge_rows(primary, extra):
     out = dict(primary)
     prefer_existing = {
         "security_type", "security_term", "auction_date", "issue_date", "maturity_date",
+        "cash_management_bill", "announcement_date",
         "offering_amt", "total_accepted", "soma_accepted", "price_per_100", "interest_rate_pct", "tips",
         "maturing_date",
         "est_pub_held_mat_by_type_amt",
@@ -424,6 +442,77 @@ def merge_announcement_into_result(result_row, announcement_row):
 def chunks(items, n):
     for i in range(0, len(items), n):
         yield items[i:i+n]
+
+
+def fetch_bill_history(start, end):
+    """Fetch every bill auction, including reopenings, with bounded monthly searches.
+
+    The 'auctioned' endpoint is a latest-security snapshot, not a historical auction
+    ledger. Reject ignored filters, repeated pages and incomplete records.
+    """
+    if start > end or (end - start).days > 400:
+        raise ValueError("Bill history range must be at most 400 days")
+    found = {}
+    cursor = start
+    while cursor <= end:
+        month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
+        stop = min(month_end, end)
+        seen_page = set()
+        month_rows = 0
+        for page in range(20):
+            query = urllib.parse.urlencode({
+                "format": "json", "type": "Bill",
+                "dateFieldName": "competitiveAuctionCloseDate",
+                "startDate": cursor.strftime("%m/%d/%Y"),
+                "endDate": stop.strftime("%m/%d/%Y"),
+                "pagesize": 100, "pagenum": page,
+            })
+            data = fetch_json(BILL_SEARCH_URL + "?" + query)
+            if not isinstance(data, list) or len(data) > 100:
+                raise RuntimeError("Invalid or oversized Treasury bill history response")
+            signature = json.dumps(data, sort_keys=True, separators=(",", ":"))
+            if data and signature in seen_page:
+                raise RuntimeError("Treasury bill history pagination repeated a page")
+            seen_page.add(signature)
+            for item in data:
+                row = td_normalize(item, "tentative")
+                if (row["security_type"] != "Bill" or not re.fullmatch(r"[A-Z0-9]{9}", row["cusip"] or "")
+                        or not row["auction_date"] or not cursor.isoformat() <= row["auction_date"] <= stop.isoformat()
+                        or row["offering_amt"] is None or row["offering_amt"] < 0
+                        or not isinstance(row["cash_management_bill"], bool) or not row["security_term"]):
+                    raise RuntimeError("Treasury bill history has missing fields or ignored its date/type filter")
+                key = (row["cusip"], row["auction_date"])
+                if key in found:
+                    raise RuntimeError("Duplicate auction in Treasury bill history")
+                found[key] = row
+                month_rows += 1
+            if len(data) < 100:
+                break
+        else:
+            raise RuntimeError("Treasury bill history exceeded pagination limit")
+        if (stop - cursor).days >= 7 and month_rows == 0:
+            raise RuntimeError("Empty Treasury bill history interval; refusing false zero issuance")
+        cursor = stop + timedelta(days=1)
+    return sorted(found.values(), key=lambda r: (r["auction_date"], r["cusip"]))
+
+
+def bill_history_manifest(rows, start, end):
+    return {"source": BILL_SEARCH_URL, "from": start.isoformat(), "through": end.isoformat(),
+            "auctions": [{key: row[key] for key in ("cusip", "auction_date", "security_term",
+                         "offering_amt", "cash_management_bill", "status")} for row in rows]}
+
+
+def publish_bill_history(rows, start, end, url, token):
+    """Write the completeness receipt only after every row is acknowledged."""
+    for index, batch in enumerate(chunks(rows, POST_CHUNK_SIZE), start=1):
+        _, result = post_json_retry(url, {"source": "treasurydirect-bill-history", "batch": index,
+            "collected_at": datetime.now(timezone.utc).isoformat(), "auctions": batch}, token)
+        if result.get("auctionAccepted") != len(batch) or result.get("skipped") != 0:
+            raise RuntimeError("Treasury bill history batch was not fully accepted")
+    _, result = post_json_retry(url, {"bill_history": bill_history_manifest(rows, start, end)}, token)
+    if not result.get("bill_history_verified"):
+        raise RuntimeError("Treasury bill history completeness was not verified")
+    return result
 
 
 # ---------------------------------------------------------------------
@@ -811,6 +900,19 @@ def main():
     td_valid = len(dedup)
     if not td_valid:
         raise RuntimeError("TreasuryDirect returned records but none had a valid CUSIP and auction date")
+    today_ny = datetime.now(ZoneInfo("America/New_York")).date()
+    bill_start = today_ny - timedelta(days=45)
+    bill_rows = None
+    bill_error = None
+    try:
+        bill_rows = fetch_bill_history(bill_start, today_ny)
+    except Exception as exc:
+        # Keep the existing auction/coupon ingestion working, but report the new
+        # history failure and never certify an incomplete archive.
+        bill_error = str(exc)
+    for row in bill_rows or []:
+        key = (row["cusip"], row["auction_date"])
+        dedup[key] = merge_rows(row, dedup.get(key, {}))
     fiscal_count = 0
     fiscal_error = None
     try:
@@ -838,7 +940,6 @@ def main():
         coupon_error = str(e)
 
     all_rows = list(dedup.values())
-    today_ny = datetime.now(ZoneInfo("America/New_York")).date()
     latest_auction = max((r['auction_date'] for r in all_rows), default=None)
     if not latest_auction or date.fromisoformat(latest_auction) < today_ny - timedelta(days=7):
         raise RuntimeError(f"Treasury auction snapshot is stale: latest auction {latest_auction}")
@@ -847,15 +948,16 @@ def main():
     if args.dry_run:
         payload = {"source":"github-actions-treasury", "collected_at":datetime.now(timezone.utc).isoformat(),
                    "auctions":all_rows, "coupon_schedule":coupon['rows'] if coupon else [],
+                   "bill_history":bill_history_manifest(bill_rows,bill_start,today_ny) if bill_rows is not None else None,
                    "diagnostics":{"td_valid_rows":td_valid,"latest_auction":latest_auction,
-                                  "coupon_error":coupon_error,"fiscal_error":fiscal_error}}
+                                  "coupon_error":coupon_error,"fiscal_error":fiscal_error,"bill_history_error":bill_error}}
         if args.output:
             args.output.write_text(json.dumps(payload, indent=2), encoding='utf-8')
         print(json.dumps({"dry_run":True,"auction_rows":len(all_rows),"td_valid_rows":td_valid,
-                          "latest_auction":latest_auction,"coupon_error":coupon_error,
+                          "latest_auction":latest_auction,"coupon_error":coupon_error,"bill_history_error":bill_error,
                           "modeled_securities_count":coupon.get('modeled_securities_count') if coupon else None,
                           "coupon_events":coupon.get('coupon_events') if coupon else None}, indent=2))
-        return 1 if coupon_error else 0
+        return 1 if coupon_error or bill_error else 0
     total_accepted = 0
     total_skipped = 0
     responses = []
@@ -868,9 +970,21 @@ def main():
             "auctions": batch,
         }
         status, result = post_json_retry(INGEST_URL, payload, INGEST_TOKEN)
+        if result.get("auctionAccepted") != len(batch) or result.get("skipped") != 0:
+            raise RuntimeError("Treasury auction batch was not fully accepted")
         responses.append({"batch": idx, "status": status, "result": result})
         total_accepted += int(result.get("accepted", 0))
         total_skipped += int(result.get("skipped", 0))
+
+    bill_receipt = None
+    if bill_rows is not None:
+        try:
+            _, bill_receipt = post_json_retry(INGEST_URL,
+                {"bill_history": bill_history_manifest(bill_rows, bill_start, today_ny)}, INGEST_TOKEN)
+            if not bill_receipt.get("bill_history_verified"):
+                raise RuntimeError("Treasury bill history completeness was not verified")
+        except Exception as exc:
+            bill_error = str(exc)
 
     coupon_response = None
     if coupon is not None:
@@ -891,6 +1005,9 @@ def main():
             len(announced) if isinstance(announced, list) else 0,
         "fiscaldata_rows": fiscal_count,
         "fiscaldata_error": fiscal_error,
+        "bill_history_rows": len(bill_rows) if bill_rows is not None else None,
+        "bill_history_error": bill_error,
+        "bill_history_receipt": bill_receipt,
         "dedup_rows": len(all_rows),
         "maturity_metadata_rows": sum(
             1 for row in all_rows
@@ -919,7 +1036,7 @@ def main():
         "responses": responses,
     }, indent=2))
 
-    return 1 if coupon_error else 0
+    return 1 if coupon_error or bill_error else 0
 
 
 if __name__ == "__main__":

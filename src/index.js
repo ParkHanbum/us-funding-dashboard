@@ -1,5 +1,6 @@
 import { handleSox } from './sox.js';
 import { handleXccy } from './xccy.js';
+import { handleWeeklyBills, recordBillCoverage } from './bills.js';
 
 const NYFED_RATES = "https://markets.newyorkfed.org/api/rates/all/latest.json";
 const NYFED_RRP = "https://markets.newyorkfed.org/api/rp/reverserepo/all/results/last/10.json";
@@ -17,6 +18,8 @@ const FED_IORB_TABLE =
 
 export default {
   async fetch(request, env) {
+    const bills = await handleWeeklyBills(request, env);
+    if (bills) return bills;
     const xccy = await handleXccy(request, env);
     if (xccy) return xccy;
     const __sox = await handleSox(request, env);
@@ -82,6 +85,12 @@ export default {
       const auctions = Array.isArray(body?.auctions) ? body.auctions : [];
       const couponSchedule = Array.isArray(body?.coupon_schedule)
         ? body.coupon_schedule : [];
+
+      if (body?.bill_history) {
+        if (auctions.length || couponSchedule.length) return json({error:'bill_history_requires_separate_receipt'},400);
+        const result=await recordBillCoverage(env.DB,body.bill_history);
+        return json(result.body,result.status);
+      }
 
       if (!auctions.length && !couponSchedule.length) {
         return json({ error: "nothing_to_ingest" }, 400);

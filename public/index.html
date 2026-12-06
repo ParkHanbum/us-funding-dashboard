@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>U.S. Funding Stress Dashboard</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/bills.css">
 </head>
 <body>
 <main>
@@ -124,6 +125,44 @@
     </div>
   </section>
 
+  <section class="panel bills-panel" id="treasury-bills" aria-labelledby="billTitle">
+    <div class="bill-heading">
+      <div>
+        <p class="eyebrow">U.S. TREASURY · AUCTION HISTORY</p>
+        <h2 id="billTitle">미국 단기국채 주간 경매 규모</h2>
+        <p class="bill-subtitle">만기별 모집액을 주 단위로 · 짧은 만기는 밝게, 긴 만기는 짙게</p>
+      </div>
+      <div class="bill-ranges" role="group" aria-label="단기국채 차트 조회 기간">
+        <button type="button" data-bill-weeks="13" aria-pressed="false">13주</button>
+        <button type="button" data-bill-weeks="26" aria-pressed="true">26주</button>
+        <button type="button" data-bill-weeks="52" aria-pressed="false">52주</button>
+      </div>
+    </div>
+    <div class="bill-metrics">
+      <div><span>최근 확인 주 모집액</span><strong id="billLatest">—</strong><small id="billLatestDate">과거 경매 확인 중</small></div>
+      <div><span>직전 주 대비</span><strong id="billChange">—</strong><small id="billChangeNote">확인된 두 주를 비교</small></div>
+      <div><span>조회 기간 모집액 합계</span><strong id="billPeriod">—</strong><small id="billCoverage">모집액을 합산한 값</small></div>
+    </div>
+    <div class="bill-chart-meta"><span id="billRangeLabel">주별 모집액 · USD billion</span><span><i class="bill-dash-key"></i> 점선: 공고된 예정분</span></div>
+    <div id="billChartScroll" class="bill-chart-scroll" tabindex="0" aria-label="주간 경매 차트. 모바일에서는 좌우로 스크롤할 수 있습니다.">
+      <div id="billChart" class="bill-chart"><p class="muted" role="status">경매 이력을 불러오는 중…</p></div>
+    </div>
+    <div id="billLegend" class="bill-legend" aria-label="만기별 색상 범례"></div>
+    <div id="billDetail" class="bill-detail" aria-live="polite"><p class="muted">막대에 마우스를 올리거나 선택하면 해당 주의 만기별 금액을 볼 수 있습니다.</p></div>
+    <p id="billNotice" class="bill-notice" role="status"></p>
+    <div class="bill-foot">
+      <span>경매일 기준 · 월–일 · 모집 액면금액 · SOMA 추가 배정 제외</span>
+      <a href="https://www.treasurydirect.gov/auctions/auction-query/" target="_blank" rel="noopener noreferrer">U.S. Treasury 원자료 ↗</a>
+    </div>
+    <details class="bill-method">
+      <summary>차트 읽는 법과 집계 기준</summary>
+      <p>한 막대는 한 주의 경매 모집액입니다. 4·6·8·13·17·26·52주물과 Cash Management Bill을 쌓아 표시합니다. 같은 CUSIP의 재개방 경매도 경매일이 다르면 별도로 합산합니다. 발행 당시의 원래 만기 대신 해당 경매의 만기를 사용합니다.</p>
+      <p>주간 합계를 시간순으로 비교하는 차트이며, 오른쪽으로 갈수록 이전 주의 금액을 계속 더하는 차트는 아닙니다. 조회 기간 전체를 더한 값은 상단의 ‘모집액 합계’에 표시합니다.</p>
+      <p>채워진 부분은 결과가 확인된 경매의 모집액이고 점선 부분은 공고된 예정액입니다. 아직 공고되지 않은 경매는 추정하지 않습니다. 자료가 없는 주는 0으로 표시하지 않으며, 과거 날짜별 조회를 확인하지 못한 주는 부분 집계로 표시합니다.</p>
+      <p>모집액은 상환 원금을 차감하기 전의 액면금액입니다. 실제 낙찰 총액·순발행·시장 순유출과 다르며, 자금 유출입은 아래의 결제일 기준 유동성 표에서 따로 확인할 수 있습니다.</p>
+    </details>
+  </section>
+
   <section class="panel">
     <div class="panel-head">
       <div><h2>Upcoming Treasury settlements</h2><p>Auction date와 settlement date를 분리해서 표시</p></div>
@@ -170,5 +209,6 @@
 </main>
 <script src="/app.js"></script>
 <script src="/xccy.js"></script>
+<script src="/bills.js"></script>
 </body>
 </html>

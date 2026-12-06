@@ -9,7 +9,7 @@ const base=(process.argv[2] || 'http://127.0.0.1:8787').replace(/\/$/,'');
 const target=new URL(base);
 assert.ok(['127.0.0.1','localhost','[::1]'].includes(target.hostname) ||
   target.origin==='https://us-funding-dashboard.nb2sy.workers.dev','Use this dashboard or a local Worker.');
-const endpoints=['health','summary','settlements','liquidity','xccy/eurusd'];
+const endpoints=['health','summary','settlements','liquidity','xccy/eurusd','treasury-bills'];
 const responses=await Promise.all(endpoints.map(async path=>{
   const response=await fetch(`${base}/api/${path}`,{signal:AbortSignal.timeout(30000)});
   assert.equal(response.status,200,`${path} is available`);
@@ -42,7 +42,7 @@ try {
     assert.equal(await page.locator('#'+id).innerText(),value==null?'—':`${Number(value).toFixed(2)}%`);
   }
   assert.deepEqual(await page.locator('h2').allTextContents(),[
-    'Funding spreads','EUR/USD 크로스커런시 베이시스','TGA changes','Upcoming Treasury settlements',
+    'Funding spreads','EUR/USD 크로스커런시 베이시스','TGA changes','미국 단기국채 주간 경매 규모','Upcoming Treasury settlements',
     '5-business-day liquidity heatmap','v3 status'
   ]);
   const settlementDates=new Set((settlements.days || [])
